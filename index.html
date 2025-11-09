@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8">
+    <title>Untitled</title>
+    
+
+  </head>
+    
+  <body>
+  <!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>栗田誠矢レベルCPU対戦オセロ</title>
+<style>
+  body {
+    background: #2c3e50;
+    color: #ecf0f1;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px;
+  }
+  h1 {
+    margin-bottom: 10px;
+  }
+  #board {
+    display: grid;
+    grid-template-columns: repeat(8, 50px);
+    grid-template-rows: repeat(8, 50px);
+    gap: 2px;
+    background: #27ae60;
+    border: 3px solid #1e8449;
+    margin-bottom: 15px;
+  }
+  .cell {
+    width: 50px;
+    height: 50px;
+    background: #27ae60;
+    border-radius: 6px;
+    cursor: pointer;
+    position: relative;
+  }
+  .cell:hover {
+    filter: brightness(1.1);
+  }
+  .disc {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    position: absolute;
+    top: 5px; left: 5px;
+  }
+  .black {
+    background: black;
+    box-shadow: inset 0 0 8px #222;
+  }
+  .white {
+    background: white;
+    box-shadow: inset 0 0 8px #bbb;
+  }
+  #info {
+    margin-top: 10px;
+    font-size: 18px;
+  }
+  #scores {
+    margin-top: 8px;
+  }
+  button {
+    margin-top: 15px;
+    padding: 8px 16px;
+    background: #2980b9;
+    border: none;
+    border-radius: 6px;
+    color: white;
+    cursor: pointer;
+    font-size: 16px;
+  }
+  button:hover {
+    background: #3498db;
+  }
+</style>
+</head>
+<body>
+
+<h1>栗田誠矢レベルCPU対戦オセロ</h1>
+<div id="board"></div>
+<div id="info">あなたのターンです（黒）</div>
+<div id="scores"></div>
+<button id="restartBtn">リスタート</button>
+
+<script>
+(() => {
+  const SIZE = 8;
+  const EMPTY = 0, BLACK = 1, WHITE = 2;
+  let board = [];
+  let currentPlayer = BLACK; // 黒からスタート（ユーザー）
+  let gameOver = false;
+
+  // 方向ベクトル(8方向)
+  const directions = [
+    [-1,-1], [-1,0], [-1,1],
+    [0,-1],          [0,1],
+    [1,-1],  [1,0],  [1,1],
+  ];
+
+  const boardElem = document.getElementById('board');
+  const infoElem = document.getElementById('info');
+  const scoresElem = document.getElementById('scores');
+  const restartBtn = document.getElementById('restartBtn');
+
+  // 評価関数用の重み（角が強いなど）
+  const weights = [
+    [120, -20, 20, 5, 5, 20, -20, 120],
+    [-20, -40, -5, -5, -5, -5, -40, -20],
+    [20, -5, 15, 3, 3, 15, -5, 20],
+    [5, -5, 3, 3, 3, 3, -5, 5],
+    [5, -5, 3, 3, 3, 3, -5, 5],
+    [20, -5, 15, 3, 3, 15, -5, 20],
+    [-20, -40, -5, -5, -5, -5, -40, -20],
+    [120, -20, 20, 5, 5, 20, -20, 120]
+  ];
+
+  // 初期化
+  function initBoard() {
+    board = Array(SIZE).fill(null).map(() => Array(SIZE).fill(EMPTY));
+    board[3][3] = WHITE;
+    board[4][4] = WHITE;
+    board[3][4] = BLACK;
+    board[4][3] = BLACK;
+    currentPlayer = BLACK;
+    gameOver = false;
+  }
+
+  // 描画
+  function render() {
+    boardElem.innerHTML = '';
+    for(let r=0; r<SIZE; r++) {
+      for(let c=0; c<SIZE; c++) {
+        const cell = document.createElement('div');
+        cell.classList.add('cell');
+        cell.dataset.row = r;
+        cell.dataset.col = c;
+
+        if(board[r][c] !== EMPTY) {
+          const disc = document.createElement('div');
+          disc.classList.add('disc');
+          disc.classList.add(board[r][c] === BLACK ? 'black' : 'white');
+          cell.appendChild(disc);
+        }
+        boardElem.appendChild(cell);
+      }
+    }
+
+    const scores = countScore();
+    scoresElem.textContent = `黒: ${scores.black}  白: ${scores.white}`;
+
+    if(gameOver) {
+      let result = '';
+      if(scores.black > scores.white) result = 'あなたの勝ちです！';
+      else if(scores.white > scores.black) result = 'CPUの勝ちです！';
+      else result = '引き分けです！';
+      infoElem.textContent = `ゲーム終了！ ${result}`;
+    } else {
+      infoElem.textContent = currentPlayer === BLACK ? 'あなたのターンです（黒）' : 'CPUのターンです（白）';
+    }
+  }
+
+  // 盤面の範囲チェック
+  function inBounds(r,c) {
+    return r >= 0 && r < SIZE && c >= 0 && c < SIZE;
+  }
+
+  // 石を裏返せるか判定し、裏返す関数（doFlipがtrueなら裏返す）
+  // 返り値は裏返せる石の座標配列
+  function getFlips(r, c, player, doFlip = false) {
+    if(board[r][c] !== EMPTY) return [];
+
+    const opponent = (player === BLACK) ? WHITE : BLACK;
+    let toFlip = [];
+
+    for(const [dr, dc] of directions) {
+      let flips = [];
+      let nr = r + dr;
+      let nc = c + dc;
+      while(inBounds(nr,nc) && board[nr][nc] === opponent) {
+        flips.push([nr,nc]);
+        nr += dr;
+        nc += dc;
+      }
+      if(inBounds(nr,nc) && board[nr][nc] === player && flips.length > 0) {
+        toFlip = toFlip.concat(flips);
+      }
+    }
+
+    if(doFlip && toFlip.length > 0) {
+      board[r][c] = player;
+      for(const [fr, fc] of toFlip) {
+        board[fr][fc] = player;
+      }
+    }
+
+    return toFlip;
+  }
+
+  // 合法手一覧を返す
+  function getValidMoves(player) {
+    let moves = [];
+    for(let r=0; r<SIZE; r++) {
+      for(let c=0; c<SIZE; c++) {
+        if(board[r][c] === EMPTY && getFlips(r,c,player).length > 0) {
+          moves.push([r,c]);
+        }
+      }
+    }
+    return moves;
+  }
+
+  // 石数カウント
+  function countScore() {
+    let black = 0, white = 0;
+    for(let r=0; r<SIZE; r++) {
+      for(let c=0; c<SIZE; c++) {
+        if(board[r][c] === BLACK) black++;
+        else if(board[r][c] === WHITE) white++;
+      }
+    }
+    return {black, white};
+  }
+
+  // 評価関数（改良版）
+  function evaluate(player) {
+    const opponent = (player === BLACK) ? WHITE : BLACK;
+    let score = 0;
+
+    // 石の重み計算
+    for(let r=0; r<SIZE; r++) {
+      for(let c=0; c<SIZE; c++) {
+        if(board[r][c] === player) score += weights[r][c];
+        else if(board[r][c] === opponent) score -= weights[r][c];
+      }
+    }
+
+    // 安定石計算（簡易版）
+    function stableCount(color) {
+      let stable = Array(SIZE).fill(null).map(() => Array(SIZE).fill(false));
+      let changed;
+      const corners = [[0,0],[0,7],[7,0],[7,7]];
+      for(const [r,c] of corners) {
+        if(board[r][c] === color) stable[r][c] = true;
+      }
+      do {
+        changed = false;
+        for(let r=0; r<SIZE; r++) {
+          for(let c=0; c<SIZE; c++) {
+            if(board[r][c] === color && !stable[r][c]) {
+              const adjacentStable = directions.some(([dr,dc]) => {
+                const nr = r+dr;
+                const nc = c+dc;
+                if(!inBounds(nr,nc)) return true;
+                return stable[nr][nc];
+              });
+              if(adjacentStable) {
+                stable[r][c] = true;
+                changed = true;
+              }
+            }
+          }
+        }
+      } while(changed);
+      return stable.flat().filter(v => v).length;
+    }
+
+    const stablePlayer = stableCount(player);
+    const stableOpponent = stableCount(opponent);
+    score += (stablePlayer - stableOpponent) * 30;
+
+    // モビリティ（合法手数）
+    const playerMoves = getValidMoves(player).length;
+    const opponentMoves = getValidMoves(opponent).length;
+    score += (playerMoves - opponentMoves) * 10;
+
+    return score;
+  }
+
+  // 手の並び替え（角優先、次に辺優先）
+  function sortMoves(moves) {
+    const cornerPositions = new Set(['0,0','0,7','7,0','7,7']);
+    return moves.slice().sort(([r,c]) => {
+      if(cornerPositions.has(`${r},${c}`)) return -2;
+      if(r === 0 || r === 7 || c === 0 || c ===7) return -1;
+      return 0;
+    });
+  }
+
+  // 深さ制限付きMinimax with αβ剪定
+  const MAX_DEPTH = 6;
+
+  function minimax(player, depth, alpha, beta) {
+    if(depth === 0 || gameOver) {
+      return [evaluate(player), null];
+    }
+
+    let moves = sortMoves(getValidMoves(player));
+    if(moves.length === 0) {
+      // パス判定（相手もパスならゲーム終了）
+      const opponent = (player === BLACK) ? WHITE : BLACK;
+      if(getValidMoves(opponent).length === 0) {
+        gameOver = true;
+        return [evaluate(player), null];
+      }
+      // パスしたら相手の手番
+      return minimax(opponent, depth, alpha, beta);
+    }
+
+    let bestMove = null;
+    if(player === WHITE) { // CPUは白で最大化
+      let maxEval = -Infinity;
+      for(const [r,c] of moves) {
+        const backup = board.map(row => row.slice());
+        getFlips(r,c,player,true);
+        const [evalScore] = minimax(BLACK, depth-1, alpha, beta);
+        board = backup;
+        if(evalScore > maxEval) {
+          maxEval = evalScore;
+          bestMove = [r,c];
+        }
+        alpha = Math.max(alpha, evalScore);
+        if(beta <= alpha) break; // βカット
+      }
+      return [maxEval, bestMove];
+    } else { // プレイヤーは黒で最小化
+      let minEval = Infinity;
+      for(const [r,c] of moves) {
+        const backup = board.map(row => row.slice());
+        getFlips(r,c,player,true);
+        const [evalScore] = minimax(WHITE, depth-1, alpha, beta);
+        board = backup;
+        if(evalScore < minEval) {
+          minEval = evalScore;
+          bestMove = [r,c];
+        }
+        beta = Math.min(beta, evalScore);
+        if(beta <= alpha) break;
+      }
+      return [minEval, bestMove];
+    }
+  }
+
+  // CPUの手番
+  async function cpuTurn() {
+    if(gameOver) return;
+    infoElem.textContent = 'CPUが考えています...';
+
+    await new Promise(r => setTimeout(r, 300)); // ちょっと待つ演出
+
+    const [score, move] = minimax(WHITE, MAX_DEPTH, -Infinity, Infinity);
+    if(move) {
+      getFlips(move[0], move[1], WHITE, true);
+      currentPlayer = BLACK;
+      render();
+      checkPassOrEnd();
+    } else {
+      // CPUパス
+      currentPlayer = BLACK;
+      render();
+      checkPassOrEnd();
+    }
+  }
+
+  // パスまたはゲーム終了判定
+  function checkPassOrEnd() {
+    if(gameOver) {
+      render();
+      return;
+    }
+    if(getValidMoves(currentPlayer).length === 0) {
+      const opponent = (currentPlayer === BLACK) ? WHITE : BLACK;
+      if(getValidMoves(opponent).length === 0) {
+        gameOver = true;
+        render();
+      } else {
+        infoElem.textContent = `${currentPlayer === BLACK ? 'あなた' : 'CPU'}はパスします`;
+        currentPlayer = opponent;
+        render();
+        if(currentPlayer === WHITE) cpuTurn();
+      }
+    } else {
+      if(currentPlayer === WHITE) cpuTurn();
+      else render();
+    }
+  }
+
+  // ユーザーがクリックしたら置く処理
+  boardElem.addEventListener('click', e => {
+    if(gameOver) return;
+    if(currentPlayer !== BLACK) return;
+
+    const cell = e.target.closest('.cell');
+    if(!cell) return;
+
+    const r = parseInt(cell.dataset.row);
+    const c = parseInt(cell.dataset.col);
+
+    if(getValidMoves(BLACK).some(([rr,cc]) => rr===r && cc===c)) {
+      getFlips(r,c,BLACK,true);
+      currentPlayer = WHITE;
+      render();
+      checkPassOrEnd();
+    }
+  });
+
+  restartBtn.addEventListener('click', () => {
+    initBoard();
+    render();
+  });
+
+  // 初期セットアップ
+  initBoard();
+  render();
+
+})();
+</script>
+
+</body>
+</html>
+
+const TIME_LIMIT = 1500; // CPU思考時間（ミリ秒）
+
+// 評価関数やその他は同じと仮定
+
+async function cpuTurn() {
+  if(gameOver) return;
+  infoElem.textContent = 'CPUが考えています...';
+
+  await new Promise(r => setTimeout(r, 100)); // 少し待つ演出
+
+  let bestMove = null;
+  let startTime = performance.now();
+  let depth = 1;
+
+  while(true) {
+    if(performance.now() - startTime > TIME_LIMIT) break;
+    const [score, move] = minimaxWithTimeLimit(WHITE, depth, -Infinity, Infinity, startTime);
+    if(performance.now() - startTime > TIME_LIMIT) break;
+    if(move !== null) bestMove = move;
+    depth++;
+    if(depth > MAX_DEPTH) break; // 最大深度制限も
+  }
+
+  if(bestMove) {
+    getFlips(bestMove[0], bestMove[1], WHITE, true);
+    currentPlayer = BLACK;
+    render();
+    checkPassOrEnd();
+  } else {
+    // パス
+    currentPlayer = BLACK;
+    render();
+    checkPassOrEnd();
+  }
+}
+
+// 時間制限付きMinimax（αβ剪定）
+// startTimeで開始時間を受け取り、制限超えたら即終了
+function minimaxWithTimeLimit(player, depth, alpha, beta, startTime) {
+  if(depth === 0 || gameOver || performance.now() - startTime > TIME_LIMIT) {
+    return [evaluate(player), null];
+  }
+
+  let moves = sortMoves(getValidMoves(player));
+  if(moves.length === 0) {
+    const opponent = (player === BLACK) ? WHITE : BLACK;
+    if(getValidMoves(opponent).length === 0) {
+      gameOver = true;
+      return [evaluate(player), null];
+    }
+    return minimaxWithTimeLimit(opponent, depth, alpha, beta, startTime);
+  }
+
+  let bestMove = null;
+  if(player === WHITE) {
+    let maxEval = -Infinity;
+    for(const [r,c] of moves) {
+      if(performance.now() - startTime > TIME_LIMIT) break;
+      const backup = board.map(row => row.slice());
+      getFlips(r,c,player,true);
+      const [evalScore] = minimaxWithTimeLimit(BLACK, depth-1, alpha, beta, startTime);
+      board = backup;
+      if(evalScore > maxEval) {
+        maxEval = evalScore;
+        bestMove = [r,c];
+      }
+      alpha = Math.max(alpha, evalScore);
+      if(beta <= alpha) break;
+    }
+    return [maxEval, bestMove];
+  } else {
+    let minEval = Infinity;
+    for(const [r,c] of moves) {
+      if(performance.now() - startTime > TIME_LIMIT) break;
+      const backup = board.map(row => row.slice());
+      getFlips(r,c,player,true);
+      const [evalScore] = minimaxWithTimeLimit(WHITE, depth-1, alpha, beta, startTime);
+      board = backup;
+      if(evalScore < minEval) {
+        minEval = evalScore;
+        bestMove = [r,c];
+      }
+      beta = Math.min(beta, evalScore);
+      if(beta <= alpha) break;
+    }
+    return [minEval, bestMove];
+  }
+}
+    
+  </body>
+  
+</html>
